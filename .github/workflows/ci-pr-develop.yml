@@ -66,10 +66,7 @@ jobs:
 
     services:
       postgres:
-        image: uamgrupo10acr.azurecr.io/postgres:16-alpine
-        credentials:
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+        image: postgres:16-alpine
         env:
           POSTGRES_USER: uam
           POSTGRES_PASSWORD: uam_local
