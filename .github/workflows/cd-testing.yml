@@ -1,4 +1,3 @@
-
 name: CD - Deploy Testing
 
 on:
@@ -16,6 +15,12 @@ jobs:
       id-token: write
       contents: read
 
+    env:
+      RESOURCE_GROUP: PIS-Grupo
+      CONTAINER_APP: uam-testing
+      ACR_NAME: uamgrupo10acruam
+      IDENTITY_NAME: uam-github
+
     steps:
       - name: Checkout del código
         uses: actions/checkout@v4
@@ -29,13 +34,6 @@ jobs:
       - name: Instalar dependencias
         run: npm ci
 
-      - name: Emitir contrato y aplicar migraciones en Testing
-        run: |
-          npm run db:contract
-          npm run db:migrate
-        env:
-          DATABASE_URL: ${{ secrets.TESTING_DATABASE_URL }}
-
       - name: Azure Login
         uses: azure/login@v2
         with:
@@ -43,12 +41,19 @@ jobs:
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
+      - name: Obtener servidor del ACR
+        run: |
+          ACR_SERVER=$(az acr show \
+            --name "$ACR_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query loginServer \
+            -o tsv)
+
+          echo "ACR_SERVER=$ACR_SERVER" >> "$GITHUB_ENV"
+          echo "IMAGE=$ACR_SERVER/uam:${GITHUB_SHA}" >> "$GITHUB_ENV"
+
       - name: Autenticarse en Azure Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: uamgrupo10acr.azurecr.io
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+        run: az acr login --name "$ACR_NAME"
 
       - name: Verificar SESSION_SECRET
         env:
@@ -61,21 +66,77 @@ jobs:
 
           echo "OK: SESSION_SECRET está disponible en GitHub Actions"
 
+      - name: Construir imagen Docker
+        run: docker build -f Dockerfile -t "$IMAGE" .
+
+      - name: Subir imagen al ACR
+        run: docker push "$IMAGE"
+
+      - name: Emitir contrato y aplicar migraciones en Testing
+        run: |
+          npm run db:contract
+          npm run db:migrate
+        env:
+          DATABASE_URL: ${{ secrets.TESTING_DATABASE_URL }}
+
+      - name: Configurar autenticación del Container Registry
+        run: |
+          IDENTITY_ID=$(az identity show \
+            --name "$IDENTITY_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --query id \
+            -o tsv)
+
+          az containerapp registry set \
+            --name "$CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --server "$ACR_SERVER" \
+            --identity "$IDENTITY_ID" \
+            --output none
+
+      - name: Configurar secretos de Container Apps
+        env:
+          DATABASE_URL: ${{ secrets.TESTING_DATABASE_URL }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          TWO_FACTOR_ENCRYPTION_KEY: ${{ secrets.TWO_FACTOR_ENCRYPTION_KEY }}
+          PRECIOS_REFERENCIA_JWT_TOKEN: ${{ secrets.PRECIOS_REFERENCIA_JWT_TOKEN }}
+        run: |
+          az containerapp secret set \
+            --name "$CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --secrets \
+              "database-url=$DATABASE_URL" \
+              "session-secret=$SESSION_SECRET" \
+              "two-factor-encryption-key=$TWO_FACTOR_ENCRYPTION_KEY" \
+              "precios-referencia-jwt-token=$PRECIOS_REFERENCIA_JWT_TOKEN" \
+            --output none
+
+      - name: Configurar puerto de entrada
+        run: |
+          az containerapp ingress update \
+            --name "$CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --target-port 3000 \
+            --output none
+
       - name: Desplegar en Testing
-        uses: azure/container-apps-deploy-action@v2
-        with:
-          appSourcePath: ${{ github.workspace }}
-          dockerfilePath: Dockerfile
-          registryUrl: uamgrupo10acr.azurecr.io
-          registryUsername: ${{ secrets.REGISTRY_USERNAME }}
-          registryPassword: ${{ secrets.REGISTRY_PASSWORD }}
-          containerAppName: uam-testing
-          resourceGroup: Proyecto-PIS-2026
-          environmentVariables: >-
-            DATABASE_URL=${{ secrets.TESTING_DATABASE_URL }}
-            SESSION_SECRET=${{ secrets.SESSION_SECRET }}
-            TWO_FACTOR_ENCRYPTION_KEY=${{ secrets.TWO_FACTOR_ENCRYPTION_KEY }}
-            PRECIOS_REFERENCIA_FUENTE=${{ secrets.PRECIOS_REFERENCIA_FUENTE }}
-            PRECIOS_REFERENCIA_WEBSERVICE_BASE_URL=${{ secrets.PRECIOS_REFERENCIA_WEBSERVICE_BASE_URL }}
-            PRECIOS_REFERENCIA_JWT_TOKEN=${{ secrets.PRECIOS_REFERENCIA_JWT_TOKEN }}
-            PRECIOS_HISTORICOS_ENDPOINT=${{ secrets.PRECIOS_HISTORICOS_ENDPOINT }}
+        env:
+          PRECIOS_REFERENCIA_FUENTE: ${{ secrets.PRECIOS_REFERENCIA_FUENTE }}
+          PRECIOS_REFERENCIA_WEBSERVICE_BASE_URL: ${{ secrets.PRECIOS_REFERENCIA_WEBSERVICE_BASE_URL }}
+          PRECIOS_HISTORICOS_ENDPOINT: ${{ secrets.PRECIOS_HISTORICOS_ENDPOINT }}
+        run: |
+          az containerapp update \
+            --name "$CONTAINER_APP" \
+            --resource-group "$RESOURCE_GROUP" \
+            --image "$IMAGE" \
+            --cpu 0.5 \
+            --memory 1.0Gi \
+            --set-env-vars \
+              DATABASE_URL=secretref:database-url \
+              SESSION_SECRET=secretref:session-secret \
+              TWO_FACTOR_ENCRYPTION_KEY=secretref:two-factor-encryption-key \
+              PRECIOS_REFERENCIA_JWT_TOKEN=secretref:precios-referencia-jwt-token \
+              "PRECIOS_REFERENCIA_FUENTE=$PRECIOS_REFERENCIA_FUENTE" \
+              "PRECIOS_REFERENCIA_WEBSERVICE_BASE_URL=$PRECIOS_REFERENCIA_WEBSERVICE_BASE_URL" \
+              "PRECIOS_HISTORICOS_ENDPOINT=$PRECIOS_HISTORICOS_ENDPOINT" \
+            --output none
