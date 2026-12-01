@@ -21,9 +21,9 @@ jobs:
     steps:
       - name: Validar rama de origen
         shell: bash
+        env:
+          RAMA: ${{ github.head_ref }}
         run: |
-          RAMA="${{ github.head_ref }}"
-
           if [[ ! "$RAMA" =~ ^(feature|bugfix|release|hotfix)/.+ ]]; then
             echo "La rama de origen no es válida para un Pull Request hacia develop."
             echo "Solo se permiten ramas feature/*, bugfix/*, release/* o hotfix/*."
@@ -37,9 +37,9 @@ jobs:
     steps:
       - name: Validar título del Pull Request
         shell: bash
+        env:
+          TITULO: ${{ github.event.pull_request.title }}
         run: |
-          TITULO="${{ github.event.pull_request.title }}"
-
           if [[ ! "$TITULO" =~ ^(feat|fix|test|refactor|chore):\ .+ ]]; then
             echo "El título del Pull Request no cumple la convención definida."
             echo "Debe comenzar con feat:, fix:, test:, refactor: o chore:"
